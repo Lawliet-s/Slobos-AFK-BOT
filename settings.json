@@ -14,7 +14,7 @@
     "auto-reconnect": true,
     "anti-afk": {
       "enabled": true,
-      "interval-ms": 15000
+      "interval-ms": 20000
     }
   }
 }

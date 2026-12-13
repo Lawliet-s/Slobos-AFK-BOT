@@ -31,40 +31,28 @@ function patchFile(relPath, patchFn) {
   console.log(`[Patch] Berhasil diterapkan: ${relPath}`);
 }
 
-// 1. Patch protodef compiler-structures.js (mencegah fatal throw "array size is abnormally large")
-patchFile('node_modules/protodef/src/datatypes/compiler-structures.js', (src) => {
-  const pattern = /throw new Error\(`array size is abnormally large, not reading: \$\{count\}`\)/g;
-  if (pattern.test(src)) {
-    return src.replace(
-      pattern,
-      `${MARKER} return { value: [], size: countSize }`
-    );
-  }
-  const singleQuotePattern = /throw new Error\('array size is abnormally large, not reading: ' \+ count\)/g;
-  if (singleQuotePattern.test(src)) {
-    return src.replace(
-      singleQuotePattern,
-      `${MARKER} return { value: [], size: countSize }`
-    );
+const arraySizePatcher = (src) => {
+  // Cocokkan segala bentuk kutip (", ', `) untuk throw Error array size abnormally large
+  const regex = /throw new Error\((?:`[^`]*array size is abnormally large[^`]*`|"[^"]*array size is abnormally large[^"]*"(?:\s*\+\s*[^)\n]+)?|'[^']*array size is abnormally large[^']*'(?:\s*\+\s*[^)\n]+)?)\)/g;
+  if (regex.test(src)) {
+    return src.replace(regex, `${MARKER} return { value: [], size: countSize }`);
   }
   return src;
-});
+};
 
-// 2. Patch prismarine-nbt compiler-compound.js (mencegah fatal throw "Invalid tag: X > 20" pada NBT modded)
+// 1. Patch protodef (compiler-structures.js dan compiler.js)
+patchFile('node_modules/protodef/src/datatypes/compiler-structures.js', arraySizePatcher);
+patchFile('node_modules/protodef/src/compiler.js', arraySizePatcher);
+
+// 2. Patch prismarine-nbt compiler-compound.js
 patchFile('node_modules/prismarine-nbt/compiler-compound.js', (src) => {
-  const pattern = /if\s*\(\s*typ\.value\s*>\s*20\s*\)\s*\{\s*throw new Error\([^)]+\)\s*\}/g;
-  if (pattern.test(src)) {
-    return src.replace(
-      pattern,
-      `if (typ.value > 20) { ${MARKER} results.size += typ.size; break }`
-    );
+  const blockPattern = /if\s*\(\s*typ\.value\s*>\s*20\s*\)\s*\{\s*throw new Error\([^)]+\)\s*\}/g;
+  if (blockPattern.test(src)) {
+    return src.replace(blockPattern, `if (typ.value > 20) { ${MARKER} results.size += typ.size; break }`);
   }
-  const oneLinePattern = /if\s*\(\s*typ\.value\s*>\s*20\s*\)\s*throw new Error\([^\n]+\)/g;
-  if (oneLinePattern.test(src)) {
-    return src.replace(
-      oneLinePattern,
-      `if (typ.value > 20) { ${MARKER} results.size += typ.size; break }`
-    );
+  const linePattern = /if\s*\(\s*typ\.value\s*>\s*20\s*\)\s*throw new Error\([^\n]+\)/g;
+  if (linePattern.test(src)) {
+    return src.replace(linePattern, `if (typ.value > 20) { ${MARKER} results.size += typ.size; break }`);
   }
   return src;
 });

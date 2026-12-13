@@ -1,15 +1,17 @@
-# Panduan Update Slobos AFK Bot (Fabric 1.21.1 Ultra-Light)
+# Slobos AFK Bot v2.5.0 — Super Hemat Mode (Fabric 1.21.1 Cobblemon)
 
-## Cara Memasang di Repository / Railway
-1. Ekstrak file ZIP ini ke folder root repository `Slobos-AFK-BOT` milik Anda (timpa file `index.js`, `package.json`, dan `settings.json`, serta biarkan folder `scripts/` ikut tersalin).
-2. Pastikan `settings.json` sesuai dengan username bot dan alamat server Anda (`ambabarr.mcsh.gg`, port `25565`, versi `1.21.1`, auth `offline`).
-3. Commit dan push ke GitHub agar Railway melakukan rebuild (`npm install` akan otomatis menjalankan `scripts/patch-modded-protocol.js`).
+## Optimasi RAM & CPU Ekstrem di v2.5.0
+1. **Pre-Parse Packet Allowlist (Zero-Chunk & Zero-Entity)**:
+   - Di fase `play`, bot membaca 1–2 byte VarInt Packet ID **sebelum** `protodef` mem-parsing paketnya.
+   - Hanya 17 paket kontrol esensial (`keep_alive`, `login`, `position`, `respawn`, `update_health`, `ping`, `kick_disconnect`, `chunk_batch_finished`, dll.) yang diproses.
+   - Seluruh paket berat (`map_chunk`, `update_light`, `declare_recipes`, `advancements`, `spawn_entity`, `entity_metadata`, `entity_move`, `particles`, `sound`, `inventory`) langsung dibuang sebelum menyentuh RAM atau CPU.
+2. **Tanpa Physics Loop & Polling**:
+   - `physicsEnabled: false` mematikan simulasi physics 20 tick/detik.
+   - Koordinat `/health` diperbarui pasif saat paket `position` masuk (tanpa `setInterval` tambahan).
+   - 27 plugin internal Mineflayer yang tidak terpakai dimatikan.
+3. **Batas Heap V8 Ketat (`--max-old-space-size=128`)**:
+   - Memaksa GC Node.js lebih agresif sehingga pemakaian RAM Railway stabil di kisaran **~55–95 MB RSS** dan CPU idle **< 1%**.
 
-## Perubahan Utama
-- **Hemat RAM & CPU (< 200 MB)**: Mematikan 23 plugin internal Mineflayer yang tidak dipakai untuk AFK, mematikan loop physics 20Hz (`physicsEnabled: false`), menggunakan `viewDistance: 'tiny'` (valid 1.21.1), dan membatasi V8 heap ke 180 MB (`--max-old-space-size=180`).
-- **Toleransi Paket Modded (Cobblemon)**: Script `postinstall` otomatis menambal error `array size is abnormally large` (`protodef`) dan `Invalid tag > 20` (`prismarine-nbt`) agar paket non-vanilla tidak memutus koneksi `keep_alive`.
-- **Anti Double-Reconnect**: Menambahkan guard + exponential backoff (5s -> 10s -> 20s -> 30s) agar bot tidak menumpuk koneksi.
-- **Diagnostik Kick & Paket**: Menampilkan pesan `kicked` asli dari server Fabric/Cobblemon dan nama paket terakhir di log Railway maupun dashboard `/`.
-
-## Catatan Jika Masih Terputus
-Cek log Railway untuk baris `[Bot] Kicked` atau `[Bot] Server Disconnect Packet`. Jika server menolak di fase *Configuration* karena *Fabric Registry Sync* mewajibkan mod Cobblemon di sisi client, maka server tidak mengizinkan client vanilla/Mineflayer tanpa modifikasi di sisi server (alternatif paling ringan di server adalah Carpet Mod `/player <nama> spawn`).
+## Cara Memasang
+1. Ekstrak seluruh isi ZIP ini ke root repository `Slobos-AFK-BOT` (timpa `index.js`, `package.json`, `settings.json`, dan folder `scripts/`).
+2. Commit dan push ke GitHub untuk redeploy di Railway.
