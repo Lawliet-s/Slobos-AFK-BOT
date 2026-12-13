@@ -8,12 +8,13 @@
   "server": {
     "ip": "ambabarr.mcsh.gg",
     "port": 25565,
-    "version": "1.21.3"
+    "version": "1.21.1"
   },
   "utils": {
     "auto-reconnect": true,
     "anti-afk": {
-      "enabled": true
+      "enabled": true,
+      "interval-ms": 15000
     }
   }
 }
