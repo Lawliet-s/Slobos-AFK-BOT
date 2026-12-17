@@ -5,10 +5,12 @@ const express = require('express');
 const http = require('http');
 const https = require('https');
 
-const VERSION = '2.6.0';
+const VERSION = '2.7.0';
 const TARGET_VERSION = (config.server && config.server.version) || '1.21.1';
 const AUTH_MODE = (config['bot-account'] && config['bot-account'].type) || 'offline';
-const KEEPALIVE_TIMEOUT_MS = (config.utils && Number(config.utils['keepalive-timeout-ms'])) || 90000;
+// Timeout hanya jika TIDAK ADA data sama sekali dari server (mirip client vanilla),
+// bukan hanya karena server jarang mengirim keep_alive.
+const READ_TIMEOUT_MS = (config.utils && Number(config.utils['read-timeout-ms'])) || 90000;
 
 function log(msg) {
   console.log(`[${new Date().toISOString().slice(11, 19)}] ${msg}`);
@@ -37,7 +39,6 @@ const botState = {
   coords: null,
   state: 'init',
   lastReason: 'Starting...',
-  lastPacket: null,
   droppedPackets: 0,
   parseErrors: 0,
   kaRawRx: 0,
@@ -55,7 +56,6 @@ function resetSessionStats() {
   botState.spawnedAt = 0;
   botState.coords = null;
   botState.state = 'handshaking';
-  botState.lastPacket = null;
   botState.droppedPackets = 0;
   botState.parseErrors = 0;
   botState.kaRawRx = 0;
@@ -76,28 +76,31 @@ function getMemoryMB() {
   };
 }
 
-const DASHBOARD_HTML = `<!DOCTYPE html><html><head><title>${config.name} Status</title><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{font-family:sans-serif;background:#0f172a;color:#f8fafc;display:flex;justify-content:center;align-items:center;height:100vh;margin:0;text-align:center;}.card{background:#1e293b;padding:28px;border-radius:15px;box-shadow:0 0 20px rgba(45,212,191,0.2);width:340px;border:1px solid #334155;}h1{color:#2dd4bf;font-size:20px;margin-top:0;}.stat{margin:8px 0;font-size:14px;}.val{color:#2dd4bf;font-weight:bold;}.muted{font-size:11px;color:#94a3b8;word-break:break-word;margin-top:12px;}</style></head><body><div class="card"><h1>${config.name}</h1><div class="stat">Status: <span class="val" id="st">Loading...</span></div><div class="stat">Uptime: <span class="val" id="up">0s</span></div><div class="stat">Server: <span class="val">${config.server.ip}</span></div><div class="stat">RAM: <span class="val" id="ram">-</span></div><div class="stat">KeepAlive (Rx/Tx): <span class="val" id="ka">0 / 0</span></div><div class="stat">Dropped Heavy: <span class="val" id="drp">0</span></div><div class="muted">Last info: <span id="rsn">-</span></div><p style="font-size:10px;color:#64748b;">Super Hemat Mode v${VERSION} (Zero-Chunk | Zero-Entity)</p></div><script>async function u(){try{const r=await fetch('/health');const d=await r.json();document.getElementById('st').innerText=d.status;document.getElementById('up').innerText=Math.floor(d.uptime)+'s';document.getElementById('ram').innerText=d.memoryMB.rss+' MB (heap '+d.memoryMB.heapUsed+' MB)';document.getElementById('ka').innerText=d.keepAlive.rx+' / '+d.keepAlive.tx;document.getElementById('drp').innerText=d.droppedPackets||0;document.getElementById('rsn').innerText=d.lastReason||'-';}catch(e){}}u();setInterval(u,10000);</script></body></html>`;
+const DASHBOARD_HTML = `<!DOCTYPE html><html><head><title>${config.name} Status</title><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{font-family:sans-serif;background:#0f172a;color:#f8fafc;display:flex;justify-content:center;align-items:center;height:100vh;margin:0;text-align:center;}.card{background:#1e293b;padding:28px;border-radius:15px;box-shadow:0 0 20px rgba(45,212,191,0.2);width:340px;border:1px solid #334155;}h1{color:#2dd4bf;font-size:20px;margin-top:0;}.stat{margin:8px 0;font-size:14px;}.val{color:#2dd4bf;font-weight:bold;}.muted{font-size:11px;color:#94a3b8;word-break:break-word;margin-top:12px;}</style></head><body><div class="card"><h1>${config.name}</h1><div class="stat">Status: <span class="val" id="st">Loading...</span></div><div class="stat">Session: <span class="val" id="up">0s</span></div><div class="stat">Server: <span class="val">${config.server.ip}</span></div><div class="stat">RAM: <span class="val" id="ram">-</span></div><div class="stat">KeepAlive (Rx/Tx): <span class="val" id="ka">0 / 0</span></div><div class="stat">Dropped Heavy: <span class="val" id="drp">0</span></div><div class="muted">Last info: <span id="rsn">-</span></div><p style="font-size:10px;color:#64748b;">Super Hemat Mode v${VERSION} (Zero-Chunk | Zero-Entity)</p></div><script>async function u(){try{const r=await fetch('/health');const d=await r.json();document.getElementById('st').innerText=d.status;document.getElementById('up').innerText=d.sessionSeconds+'s';document.getElementById('ram').innerText=d.memoryMB.rss+' MB (heap '+d.memoryMB.heapUsed+' MB)';document.getElementById('ka').innerText=d.keepAlive.rx+' / '+d.keepAlive.tx;document.getElementById('drp').innerText=d.droppedPackets||0;document.getElementById('rsn').innerText=d.lastReason||'-';}catch(e){}}u();setInterval(u,10000);</script></body></html>`;
 
 app.get('/', (_req, res) => {
   res.type('html').send(DASHBOARD_HTML);
 });
 
 app.get('/health', (_req, res) => {
+  const now = Date.now();
   res.json({
     status: botState.connected ? 'Connected' : 'Disconnected',
-    uptime: Math.floor((Date.now() - botState.startTime) / 1000),
-    sessionSeconds: botState.spawnedAt ? Math.floor((Date.now() - botState.spawnedAt) / 1000) : 0,
+    uptime: Math.floor((now - botState.startTime) / 1000),
+    sessionSeconds: botState.spawnedAt ? Math.floor((now - botState.spawnedAt) / 1000) : 0,
     coords: botState.coords,
     state: botState.state,
     reconnectAttempts: botState.reconnectAttempts,
     droppedPackets: botState.droppedPackets,
     parseErrors: botState.parseErrors,
+    readTimeoutMs: READ_TIMEOUT_MS,
+    lastSocketAgeSec: botState.lastSocketRxAt ? Math.floor((now - botState.lastSocketRxAt) / 1000) : null,
     keepAlive: {
       rawRx: botState.kaRawRx,
       rx: botState.kaEventRx,
       tx: botState.kaTx,
       pingRx: botState.pingRx,
-      lastAgeSec: botState.lastKeepAliveAt ? Math.floor((Date.now() - botState.lastKeepAliveAt) / 1000) : null
+      lastAgeSec: botState.lastKeepAliveAt ? Math.floor((now - botState.lastKeepAliveAt) / 1000) : null
     },
     memoryMB: getMemoryMB(),
     lastReason: botState.lastReason
@@ -124,10 +127,6 @@ setInterval(() => {
 // ============================================================
 // ZERO-CHUNK & ZERO-ENTITY PACKET ALLOWLIST (Hemat RAM & CPU)
 // ============================================================
-// Hanya paket kontrol esensial yang diparse saat fase `play`.
-// Paket berat (map_chunk, update_light, declare_recipes, advancements,
-// spawn_entity, entity_metadata, entity_move, particles, sound, inventory, dll.)
-// dibuang langsung di deserializer._transform sebelum parsing maupun event emit.
 const ALLOWED_PLAY_PACKETS = new Set([
   'keep_alive',
   'ping',
@@ -208,7 +207,6 @@ function buildPlayPacketMaps(version) {
 
 const { allowedIds: ALLOWED_PLAY_IDS, idToName: PLAY_ID_TO_NAME, keepAliveId: KEEP_ALIVE_PLAY_ID } = buildPlayPacketMaps(TARGET_VERSION);
 
-// Baca VarInt Packet ID tanpa alokasi memori
 function readVarIntId(buf) {
   if (!buf || !buf.length) return -1;
   let result = 0;
@@ -244,6 +242,7 @@ function getTopDroppedSummary(limit = 5) {
 // ============================================================
 let bot = null;
 let afkTimer = null;
+let watchdogTimer = null;
 let reconnectTimer = null;
 let loggedAfkWriteErr = false;
 
@@ -277,10 +276,14 @@ const DISABLED_PLUGINS = {
   villager: false
 };
 
-function clearAfkTimer() {
+function clearSessionTimers() {
   if (afkTimer) {
     clearInterval(afkTimer);
     afkTimer = null;
+  }
+  if (watchdogTimer) {
+    clearInterval(watchdogTimer);
+    watchdogTimer = null;
   }
 }
 
@@ -294,10 +297,6 @@ function formatReason(reason) {
   }
 }
 
-/**
- * Filter langsung di deserializer._transform agar paket berat dibuang dengan
- * `cb()` tanpa alokasi objek, tanpa buffer undefined, dan tanpa emit 4 event.
- */
 function hardenAndFilterDeserializer(client, isCurrent) {
   const deserializer = client && client.deserializer;
   if (!deserializer || deserializer._slobosHardened) return;
@@ -397,7 +396,6 @@ function disposeOldBot() {
   const oldClient = oldBot._client;
   bot = null;
 
-  // Akhiri koneksi SEBELUM removeAllListeners agar keepalive.js membersihkan timer-nya
   try {
     if (oldClient) oldClient.end('reconnecting');
     else oldBot.quit();
@@ -416,6 +414,33 @@ function disposeOldBot() {
   } catch (_) {}
 }
 
+function startReadWatchdog(client, isCurrent) {
+  if (watchdogTimer) clearInterval(watchdogTimer);
+  const checkEveryMs = Math.min(15000, Math.max(1000, Math.floor(READ_TIMEOUT_MS / 3)));
+  watchdogTimer = setInterval(() => {
+    if (!isCurrent()) {
+      clearSessionTimers();
+      return;
+    }
+    const now = Date.now();
+    const lastActivity = botState.lastSocketRxAt || botState.lastPlayRxAt || botState.connectedAt;
+    const idleMs = now - lastActivity;
+    if (idleMs >= READ_TIMEOUT_MS) {
+      const idleSec = Math.floor(idleMs / 1000);
+      botState.lastReason = `Read timeout (${idleSec}s no data from server)`;
+      log(`[Bot] Read timeout: tidak ada data sama sekali dari server selama ${idleSec}s, memutus untuk reconnect...`);
+      clearSessionTimers();
+      try {
+        if (client) client.end('readTimeout');
+      } catch (_) {}
+      try {
+        if (client && client.socket && !client.socket.destroyed) client.socket.destroy();
+      } catch (_) {}
+      scheduleReconnect('readTimeout');
+    }
+  }, checkEveryMs);
+}
+
 function createBot() {
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
@@ -423,22 +448,24 @@ function createBot() {
   }
 
   disposeOldBot();
-  clearAfkTimer();
+  clearSessionTimers();
   resetSessionStats();
   loggedAfkWriteErr = false;
 
-  log(`[Bot] Connecting to ${config.server.ip}:${config.server.port} (MC ${TARGET_VERSION}, auth: ${AUTH_MODE}, kaTimeout: ${KEEPALIVE_TIMEOUT_MS / 1000}s)...`);
+  log(`[Bot] Connecting to ${config.server.ip}:${config.server.port} (MC ${TARGET_VERSION}, auth: ${AUTH_MODE}, readTimeout: ${READ_TIMEOUT_MS / 1000}s)...`);
 
+  // keepAlive: false mematikan timer keepAliveError bawaan minecraft-protocol
+  // yang salah memutus bot saat server jarang mengirim keep_alive (mis. tiap ~120s)
+  // padahal paket lain masih mengalir aktif. Balasan keep_alive ditangani langsung di bawah.
   const currentBot = mineflayer.createBot({
     host: config.server.ip,
     port: config.server.port,
     username: config['bot-account'].username,
     auth: AUTH_MODE,
     version: TARGET_VERSION,
-    keepAlive: true,
+    keepAlive: false,
     viewDistance: 'tiny',        // Render distance minimum (2 chunks)
     physicsEnabled: false,       // Matikan physics tick 20Hz -> CPU hampir 0%
-    checkTimeoutInterval: KEEPALIVE_TIMEOUT_MS,
     hideErrors: true,
     plugins: DISABLED_PLUGINS
   });
@@ -450,14 +477,12 @@ function createBot() {
   if (client) {
     hardenAndFilterDeserializer(client, isCurrent);
     attachSocketTuning(client, isCurrent);
+    startReadWatchdog(client, isCurrent);
 
     client.once('connect', () => {
       attachSocketTuning(client, isCurrent);
     });
 
-    // Bungkus client.write untuk:
-    // 1. Clamp chunk_batch_received ke 1 chunk/tick (cegah bug NaN/Infinity saat map_chunk dibuang)
-    // 2. Hitung balasan keep_alive
     const origWrite = client.write.bind(client);
     client.write = function (name, params) {
       if (name === 'chunk_batch_received') {
@@ -481,13 +506,27 @@ function createBot() {
       log(`[Bot] Compression threshold: ${packet && packet.threshold}`);
     });
 
+    // Balas setiap paket keep_alive dari server (configuration & play) tanpa timer palsu
     client.on('keep_alive', (packet) => {
       if (!isCurrent()) return;
+      if (client.state !== 'play' && client.state !== 'configuration') return;
+      const now = Date.now();
+      const gapSec = botState.lastKeepAliveAt ? Math.floor((now - botState.lastKeepAliveAt) / 1000) : null;
       botState.kaEventRx += 1;
-      botState.lastKeepAliveAt = Date.now();
-      if (botState.kaEventRx === 1 || botState.kaEventRx % 20 === 0) {
+      botState.lastKeepAliveAt = now;
+
+      if (packet && packet.keepAliveId !== undefined && packet.keepAliveId !== null) {
+        try {
+          client.write('keep_alive', { keepAliveId: packet.keepAliveId });
+        } catch (err) {
+          log(`[Bot] KeepAlive reply error: ${err && err.message ? err.message : err}`);
+        }
+      }
+
+      if (botState.kaEventRx <= 5 || botState.kaEventRx % 10 === 0) {
         const mem = getMemoryMB();
-        log(`[Bot] KeepAlive #${botState.kaEventRx} OK (id=${packet && packet.keepAliveId}, tx=${botState.kaTx}, RAM=${mem.rss}MB RSS/${mem.heapUsed}MB heap)`);
+        const gapTxt = gapSec !== null ? `, gap=${gapSec}s` : '';
+        log(`[Bot] KeepAlive #${botState.kaEventRx} replied (id=${packet && packet.keepAliveId}, tx=${botState.kaTx}${gapTxt}, RAM=${mem.rss}MB RSS/${mem.heapUsed}MB heap)`);
       }
     });
 
@@ -502,7 +541,6 @@ function createBot() {
       }
     });
 
-    // Update koordinat pasif saat server mengirim position (tanpa polling interval)
     client.on('position', (packet) => {
       if (!isCurrent()) return;
       if (packet && typeof packet.x === 'number') {
@@ -548,7 +586,7 @@ function createBot() {
     const antiAfkCfg = config.utils && config.utils['anti-afk'];
     if (!antiAfkCfg || antiAfkCfg.enabled !== false) {
       const intervalMs = (antiAfkCfg && Number(antiAfkCfg['interval-ms'])) || 20000;
-      clearAfkTimer();
+      if (afkTimer) clearInterval(afkTimer);
       afkTimer = setInterval(() => {
         if (!isCurrent() || !client || !botState.connected || client.state !== 'play') return;
         try {
@@ -589,7 +627,7 @@ function createBot() {
       `[Bot] Disconnected: ${msg} (alive=${aliveSec}s, state=${botState.state}, kaRaw=${botState.kaRawRx}, kaEvt=${botState.kaEventRx}, kaTx=${botState.kaTx}, pingRx=${botState.pingRx}, errs=${botState.parseErrors}, sockAge=${sockAge}, playAge=${playAge}, dropped=${botState.droppedPackets}, topDrop=${getTopDroppedSummary()})`
     );
     botState.connected = false;
-    clearAfkTimer();
+    clearSessionTimers();
     scheduleReconnect('end');
   });
 
@@ -604,7 +642,7 @@ function createBot() {
 process.on('uncaughtException', (e) => {
   logErr(`[System] Exception: ${e && e.message ? e.message : e}`);
   botState.connected = false;
-  clearAfkTimer();
+  clearSessionTimers();
   scheduleReconnect('uncaughtException');
 });
 

@@ -1,6 +1,6 @@
 {
   "name": "minecraft-afk-bot",
-  "version": "2.6.0",
+  "version": "2.7.0",
   "description": "Super-light zero-chunk AFK bot for Minecraft 1.21.1 Fabric/Cobblemon",
   "main": "index.js",
   "scripts": {

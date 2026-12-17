@@ -1,14 +1,12 @@
-# Slobos AFK Bot v2.6.0 — Perbaikan `keepAliveError` & Super Hemat
+# Slobos AFK Bot v2.7.0 — Fix Permanen `keepAliveError`
 
-## Perbaikan Utama di v2.6.0
-1. **Drop Paket Langsung di `deserializer._transform`**: Paket berat/modded dibuang langsung dengan `cb()` sebelum parsing, tanpa membuat objek dummy, tanpa `buffer: undefined`, dan tanpa memicu 4 event per paket. Guard `onceCb` juga mencegah error callback ganda.
-2. **Clamp `chunk_batch_received` ke `1` chunk/tick**: Di v2.5.0, karena `map_chunk` dibuang dalam 0 ms, Mineflayer bisa mengirim `chunksPerTick` yang sangat besar (atau `NaN` saat batch kosong, bug Mineflayer #4171) sehingga membanjiri jalur chunk atau mengganggu koneksi. Kini selalu dibalas `{ chunksPerTick: 1 }`.
-3. **TCP KeepAlive & `setNoDelay`**: Mengaktifkan `socket.setKeepAlive(true, 15000)` dan `setNoDelay(true)` agar NAT/proxy antara Railway dan MCServerHost (`mcsh.gg`) tidak diam-diam memutus koneksi idle.
-4. **Timeout KeepAlive 90 detik & Pembersihan Timer Aman**: `keepalive-timeout-ms` default dinaikkan ke `90000` (bisa diubah di `settings.json`) untuk menahan lag singkat server modded, serta bot lama kini dipanggil `end()` sebelum `removeAllListeners()` agar timer `keepalive.js` lama selalu dibersihkan.
-5. **Tidak Memodifikasi `node_modules`**: Menghapus patch regex `protodef` agar tidak berisiko merusak kode internal parser saat menerima paket modded; seluruh penyaringan paket dilakukan aman di runtime `index.js`.
-6. **Diagnostik KeepAlive & Timestamp**: Log kini menampilkan jam (`UTC`), status `KeepAlive #1 OK`, serta ringkasan lengkap saat disconnect (`alive`, `kaRaw`, `kaEvt`, `kaTx`, `pingRx`, `sockAge`, `playAge`, `topDrop`).
-7. **Flag RAM Lebih Ringkas**: Menambahkan `--max-semi-space-size=2 --optimize-for-size` di `package.json`. Opsional: tambahkan environment variable `MALLOC_ARENA_MAX=2` di Railway Variables untuk membantu menurunkan RSS Linux lebih jauh.
+## Akar Masalah (Dari Log v2.6.0)
+- `06:35:57` Bot spawn (`112 MB RSS / 31 MB heap`).
+- `06:37:56` Server baru mengirim `KeepAlive #1` (**119 detik** setelah spawn), dan bot langsung membalasnya (`kaRaw=1, kaEvt=1, kaTx=1, errs=0`).
+- `06:39:26` Tepat 90 detik kemudian, bot **memutus dirinya sendiri** (`keepAliveError`) padahal server masih aktif mengirim paket terus-menerus (`sockAge=0s, playAge=0s, dropped=60208`).
 
-## Cara Memasang
-1. Ekstrak seluruh isi ZIP ini ke root repository `Slobos-AFK-BOT` (timpa `index.js`, `package.json`, `settings.json`, dan folder `scripts/`).
-2. Commit dan push ke GitHub untuk redeploy di Railway.
+## Perbaikan di v2.7.0
+1. **Matikan timer `keepAliveError` palsu (`keepAlive: false`)**: Menonaktifkan timer bawaan `minecraft-protocol` yang hanya menunggu paket `keep_alive` dan salah memutus koneksi saat server mengirim `keep_alive` dengan jeda ~2 menit.
+2. **Balas `keep_alive` langsung di `index.js`**: Setiap paket `keep_alive` di fase `configuration` maupun `play` langsung dibalas dengan `keepAliveId` yang sama, sehingga server tidak pernah menendang bot karena timeout.
+3. **Watchdog `read-timeout` seperti client vanilla (`90s`)**: Bot hanya memutus & reconnect jika **benar-benar tidak ada data sama sekali** dari server selama 90 detik (`read-timeout-ms` di `settings.json`), atau jika server sendiri yang menutup koneksi/kick.
+4. **Tetap Super Hemat RAM & CPU**: Mempertahankan filter zero-chunk/zero-entity (~108–112 MB RSS / 30 MB heap pada log Anda).
