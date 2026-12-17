@@ -1,11 +1,11 @@
 {
   "name": "minecraft-afk-bot",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "description": "Super-light zero-chunk AFK bot for Minecraft 1.21.1 Fabric/Cobblemon",
   "main": "index.js",
   "scripts": {
     "postinstall": "node scripts/patch-modded-protocol.js",
-    "start": "node --max-old-space-size=128 index.js",
+    "start": "node --max-old-space-size=128 --max-semi-space-size=2 --optimize-for-size index.js",
     "test": "node --check index.js && node --check scripts/patch-modded-protocol.js"
   },
   "author": "Lamgerr",

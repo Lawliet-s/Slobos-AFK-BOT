@@ -1,16 +1,13 @@
-# Slobos AFK Bot v2.5.0 — Super Hemat Mode (Fabric 1.21.1 Cobblemon)
+# Slobos AFK Bot v2.6.0 — Perbaikan `keepAliveError` & Super Hemat
 
-## Optimasi RAM & CPU Ekstrem di v2.5.0
-1. **Pre-Parse Packet Allowlist (Zero-Chunk & Zero-Entity)**:
-   - Di fase `play`, bot membaca 1–2 byte VarInt Packet ID **sebelum** `protodef` mem-parsing paketnya.
-   - Hanya 17 paket kontrol esensial (`keep_alive`, `login`, `position`, `respawn`, `update_health`, `ping`, `kick_disconnect`, `chunk_batch_finished`, dll.) yang diproses.
-   - Seluruh paket berat (`map_chunk`, `update_light`, `declare_recipes`, `advancements`, `spawn_entity`, `entity_metadata`, `entity_move`, `particles`, `sound`, `inventory`) langsung dibuang sebelum menyentuh RAM atau CPU.
-2. **Tanpa Physics Loop & Polling**:
-   - `physicsEnabled: false` mematikan simulasi physics 20 tick/detik.
-   - Koordinat `/health` diperbarui pasif saat paket `position` masuk (tanpa `setInterval` tambahan).
-   - 27 plugin internal Mineflayer yang tidak terpakai dimatikan.
-3. **Batas Heap V8 Ketat (`--max-old-space-size=128`)**:
-   - Memaksa GC Node.js lebih agresif sehingga pemakaian RAM Railway stabil di kisaran **~55–95 MB RSS** dan CPU idle **< 1%**.
+## Perbaikan Utama di v2.6.0
+1. **Drop Paket Langsung di `deserializer._transform`**: Paket berat/modded dibuang langsung dengan `cb()` sebelum parsing, tanpa membuat objek dummy, tanpa `buffer: undefined`, dan tanpa memicu 4 event per paket. Guard `onceCb` juga mencegah error callback ganda.
+2. **Clamp `chunk_batch_received` ke `1` chunk/tick**: Di v2.5.0, karena `map_chunk` dibuang dalam 0 ms, Mineflayer bisa mengirim `chunksPerTick` yang sangat besar (atau `NaN` saat batch kosong, bug Mineflayer #4171) sehingga membanjiri jalur chunk atau mengganggu koneksi. Kini selalu dibalas `{ chunksPerTick: 1 }`.
+3. **TCP KeepAlive & `setNoDelay`**: Mengaktifkan `socket.setKeepAlive(true, 15000)` dan `setNoDelay(true)` agar NAT/proxy antara Railway dan MCServerHost (`mcsh.gg`) tidak diam-diam memutus koneksi idle.
+4. **Timeout KeepAlive 90 detik & Pembersihan Timer Aman**: `keepalive-timeout-ms` default dinaikkan ke `90000` (bisa diubah di `settings.json`) untuk menahan lag singkat server modded, serta bot lama kini dipanggil `end()` sebelum `removeAllListeners()` agar timer `keepalive.js` lama selalu dibersihkan.
+5. **Tidak Memodifikasi `node_modules`**: Menghapus patch regex `protodef` agar tidak berisiko merusak kode internal parser saat menerima paket modded; seluruh penyaringan paket dilakukan aman di runtime `index.js`.
+6. **Diagnostik KeepAlive & Timestamp**: Log kini menampilkan jam (`UTC`), status `KeepAlive #1 OK`, serta ringkasan lengkap saat disconnect (`alive`, `kaRaw`, `kaEvt`, `kaTx`, `pingRx`, `sockAge`, `playAge`, `topDrop`).
+7. **Flag RAM Lebih Ringkas**: Menambahkan `--max-semi-space-size=2 --optimize-for-size` di `package.json`. Opsional: tambahkan environment variable `MALLOC_ARENA_MAX=2` di Railway Variables untuk membantu menurunkan RSS Linux lebih jauh.
 
 ## Cara Memasang
 1. Ekstrak seluruh isi ZIP ini ke root repository `Slobos-AFK-BOT` (timpa `index.js`, `package.json`, `settings.json`, dan folder `scripts/`).

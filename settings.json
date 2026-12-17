@@ -12,6 +12,7 @@
   },
   "utils": {
     "auto-reconnect": true,
+    "keepalive-timeout-ms": 90000,
     "anti-afk": {
       "enabled": true,
       "interval-ms": 20000

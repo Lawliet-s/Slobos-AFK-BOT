@@ -5,6 +5,19 @@ const express = require('express');
 const http = require('http');
 const https = require('https');
 
+const VERSION = '2.6.0';
+const TARGET_VERSION = (config.server && config.server.version) || '1.21.1';
+const AUTH_MODE = (config['bot-account'] && config['bot-account'].type) || 'offline';
+const KEEPALIVE_TIMEOUT_MS = (config.utils && Number(config.utils['keepalive-timeout-ms'])) || 90000;
+
+function log(msg) {
+  console.log(`[${new Date().toISOString().slice(11, 19)}] ${msg}`);
+}
+
+function logErr(msg) {
+  console.error(`[${new Date().toISOString().slice(11, 19)}] ${msg}`);
+}
+
 // ============================================================
 // EXPRESS SERVER - Status Dashboard (Super Ringan)
 // ============================================================
@@ -13,15 +26,47 @@ app.disable('x-powered-by');
 app.disable('etag');
 const PORT = process.env.PORT || 5000;
 
+const droppedCounts = new Uint32Array(256);
+
 const botState = {
   connected: false,
   startTime: Date.now(),
+  connectedAt: 0,
+  spawnedAt: 0,
   reconnectAttempts: 0,
   coords: null,
+  state: 'init',
   lastReason: 'Starting...',
   lastPacket: null,
-  droppedPackets: 0
+  droppedPackets: 0,
+  parseErrors: 0,
+  kaRawRx: 0,
+  kaEventRx: 0,
+  kaTx: 0,
+  pingRx: 0,
+  lastSocketRxAt: 0,
+  lastPlayRxAt: 0,
+  lastKeepAliveAt: 0
 };
+
+function resetSessionStats() {
+  botState.connected = false;
+  botState.connectedAt = Date.now();
+  botState.spawnedAt = 0;
+  botState.coords = null;
+  botState.state = 'handshaking';
+  botState.lastPacket = null;
+  botState.droppedPackets = 0;
+  botState.parseErrors = 0;
+  botState.kaRawRx = 0;
+  botState.kaEventRx = 0;
+  botState.kaTx = 0;
+  botState.pingRx = 0;
+  botState.lastSocketRxAt = 0;
+  botState.lastPlayRxAt = 0;
+  botState.lastKeepAliveAt = 0;
+  droppedCounts.fill(0);
+}
 
 function getMemoryMB() {
   const mem = process.memoryUsage();
@@ -31,7 +76,7 @@ function getMemoryMB() {
   };
 }
 
-const DASHBOARD_HTML = `<!DOCTYPE html><html><head><title>${config.name} Status</title><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{font-family:sans-serif;background:#0f172a;color:#f8fafc;display:flex;justify-content:center;align-items:center;height:100vh;margin:0;text-align:center;}.card{background:#1e293b;padding:28px;border-radius:15px;box-shadow:0 0 20px rgba(45,212,191,0.2);width:340px;border:1px solid #334155;}h1{color:#2dd4bf;font-size:20px;margin-top:0;}.stat{margin:8px 0;font-size:14px;}.val{color:#2dd4bf;font-weight:bold;}.muted{font-size:11px;color:#94a3b8;word-break:break-word;margin-top:12px;}</style></head><body><div class="card"><h1>${config.name}</h1><div class="stat">Status: <span class="val" id="st">Loading...</span></div><div class="stat">Uptime: <span class="val" id="up">0s</span></div><div class="stat">Server: <span class="val">${config.server.ip}</span></div><div class="stat">RAM: <span class="val" id="ram">-</span></div><div class="stat">Dropped Heavy Packets: <span class="val" id="drp">0</span></div><div class="muted">Last info: <span id="rsn">-</span></div><p style="font-size:10px;color:#64748b;">Super Hemat Mode v2.5.0 (Zero-Chunk | Zero-Entity)</p></div><script>async function u(){try{const r=await fetch('/health');const d=await r.json();document.getElementById('st').innerText=d.status;document.getElementById('up').innerText=Math.floor(d.uptime)+'s';document.getElementById('ram').innerText=d.memoryMB.rss+' MB (heap '+d.memoryMB.heapUsed+' MB)';document.getElementById('drp').innerText=d.droppedPackets||0;document.getElementById('rsn').innerText=d.lastReason||'-';}catch(e){}}u();setInterval(u,10000);</script></body></html>`;
+const DASHBOARD_HTML = `<!DOCTYPE html><html><head><title>${config.name} Status</title><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{font-family:sans-serif;background:#0f172a;color:#f8fafc;display:flex;justify-content:center;align-items:center;height:100vh;margin:0;text-align:center;}.card{background:#1e293b;padding:28px;border-radius:15px;box-shadow:0 0 20px rgba(45,212,191,0.2);width:340px;border:1px solid #334155;}h1{color:#2dd4bf;font-size:20px;margin-top:0;}.stat{margin:8px 0;font-size:14px;}.val{color:#2dd4bf;font-weight:bold;}.muted{font-size:11px;color:#94a3b8;word-break:break-word;margin-top:12px;}</style></head><body><div class="card"><h1>${config.name}</h1><div class="stat">Status: <span class="val" id="st">Loading...</span></div><div class="stat">Uptime: <span class="val" id="up">0s</span></div><div class="stat">Server: <span class="val">${config.server.ip}</span></div><div class="stat">RAM: <span class="val" id="ram">-</span></div><div class="stat">KeepAlive (Rx/Tx): <span class="val" id="ka">0 / 0</span></div><div class="stat">Dropped Heavy: <span class="val" id="drp">0</span></div><div class="muted">Last info: <span id="rsn">-</span></div><p style="font-size:10px;color:#64748b;">Super Hemat Mode v${VERSION} (Zero-Chunk | Zero-Entity)</p></div><script>async function u(){try{const r=await fetch('/health');const d=await r.json();document.getElementById('st').innerText=d.status;document.getElementById('up').innerText=Math.floor(d.uptime)+'s';document.getElementById('ram').innerText=d.memoryMB.rss+' MB (heap '+d.memoryMB.heapUsed+' MB)';document.getElementById('ka').innerText=d.keepAlive.rx+' / '+d.keepAlive.tx;document.getElementById('drp').innerText=d.droppedPackets||0;document.getElementById('rsn').innerText=d.lastReason||'-';}catch(e){}}u();setInterval(u,10000);</script></body></html>`;
 
 app.get('/', (_req, res) => {
   res.type('html').send(DASHBOARD_HTML);
@@ -41,16 +86,26 @@ app.get('/health', (_req, res) => {
   res.json({
     status: botState.connected ? 'Connected' : 'Disconnected',
     uptime: Math.floor((Date.now() - botState.startTime) / 1000),
+    sessionSeconds: botState.spawnedAt ? Math.floor((Date.now() - botState.spawnedAt) / 1000) : 0,
     coords: botState.coords,
+    state: botState.state,
     reconnectAttempts: botState.reconnectAttempts,
     droppedPackets: botState.droppedPackets,
+    parseErrors: botState.parseErrors,
+    keepAlive: {
+      rawRx: botState.kaRawRx,
+      rx: botState.kaEventRx,
+      tx: botState.kaTx,
+      pingRx: botState.pingRx,
+      lastAgeSec: botState.lastKeepAliveAt ? Math.floor((Date.now() - botState.lastKeepAliveAt) / 1000) : null
+    },
     memoryMB: getMemoryMB(),
     lastReason: botState.lastReason
   });
 });
 
 app.get('/ping', (_req, res) => res.send('pong'));
-app.listen(PORT, '0.0.0.0', () => console.log(`[Web] Port ${PORT}`));
+app.listen(PORT, '0.0.0.0', () => log(`[Web] Port ${PORT}`));
 
 // Keepalive ping setiap 5 menit
 setInterval(() => {
@@ -67,19 +122,17 @@ setInterval(() => {
 }, 5 * 60 * 1000);
 
 // ============================================================
-// ZERO-CHUNK & ZERO-ENTITY PACKET ALLOWLIST (Hemat RAM & CPU Ekstrem)
+// ZERO-CHUNK & ZERO-ENTITY PACKET ALLOWLIST (Hemat RAM & CPU)
 // ============================================================
-const TARGET_VERSION = config.server.version || '1.21.1';
-const AUTH_MODE = (config['bot-account'] && config['bot-account'].type) || 'offline';
-
 // Hanya paket kontrol esensial yang diparse saat fase `play`.
-// Semua paket berat (map_chunk, update_light, declare_recipes, advancements,
+// Paket berat (map_chunk, update_light, declare_recipes, advancements,
 // spawn_entity, entity_metadata, entity_move, particles, sound, inventory, dll.)
-// dibuang di level 1-byte Packet ID SEBELUM protodef mem-parsingnya.
+// dibuang langsung di deserializer._transform sebelum parsing maupun event emit.
 const ALLOWED_PLAY_PACKETS = new Set([
   'keep_alive',
   'ping',
   'common_ping',
+  'ping_response',
   'login',
   'position',
   'respawn',
@@ -89,39 +142,75 @@ const ALLOWED_PLAY_PACKETS = new Set([
   'start_configuration',
   'transfer',
   'cookie_request',
+  'store_cookie',
   'add_resource_pack',
+  'remove_resource_pack',
   'resource_pack_send',
   'chunk_batch_start',
   'chunk_batch_finished',
-  'game_state_change'
+  'game_state_change',
+  'bundle_delimiter',
+  'reset_chat'
 ]);
 
-const SKIPPED_DATA = Object.freeze({ name: '_slobos_skipped', params: Object.freeze({}) });
+function buildPlayPacketMaps(version) {
+  const allowedIds = new Set();
+  const idToName = new Map();
+  let keepAliveId = -1;
+  let loginId = -1;
+  let positionId = -1;
+  let pingId = -1;
 
-function buildAllowedPlayIds(version) {
-  const ids = new Set();
   try {
     const mcData = mcDataLoader(version);
-    const mappings = mcData?.protocol?.play?.toClient?.types?.packet?.[1]?.[0]?.type?.[1]?.mappings;
+    const packetFields = mcData?.protocol?.play?.toClient?.types?.packet?.[1];
+    const nameField = Array.isArray(packetFields) ? packetFields.find((f) => f && f.name === 'name') : null;
+    const mappings = nameField?.type?.[1]?.mappings;
+
     if (mappings) {
-      for (const [hexId, name] of Object.entries(mappings)) {
+      for (const [rawId, name] of Object.entries(mappings)) {
+        const id = parseInt(rawId, rawId.startsWith('0x') ? 16 : 10);
+        if (Number.isNaN(id)) continue;
+        idToName.set(id, name);
         if (ALLOWED_PLAY_PACKETS.has(name)) {
-          ids.add(parseInt(hexId, 16));
+          allowedIds.add(id);
         }
+        if (name === 'keep_alive') keepAliveId = id;
+        else if (name === 'login') loginId = id;
+        else if (name === 'position') positionId = id;
+        else if (name === 'ping') pingId = id;
       }
     }
   } catch (err) {
-    console.log(`[Filter] Gagal memuat peta paket ${version}, fallback ke mode catch-only: ${err.message}`);
+    log(`[Filter] Gagal memuat peta paket ${version}, fallback ke mode catch-only: ${err.message}`);
   }
-  return ids;
+
+  if (idToName.size === 0 || loginId === -1 || positionId === -1) {
+    allowedIds.clear();
+    log('[Filter] Mapping tidak lengkap, menonaktifkan pre-parse drop (mode catch-only).');
+  } else if (keepAliveId === -1) {
+    if (version === '1.21' || version === '1.21.1') {
+      keepAliveId = 0x26;
+      allowedIds.add(0x26);
+      idToName.set(0x26, 'keep_alive');
+      log('[Filter] Peringatan: keep_alive tidak ada di mapping, menambahkan fallback 0x26.');
+    } else {
+      allowedIds.clear();
+      log('[Filter] Peringatan: keep_alive tidak ditemukan, menonaktifkan pre-parse drop.');
+    }
+  }
+
+  const hex = (n) => (n >= 0 ? `0x${n.toString(16).padStart(2, '0')}` : 'none');
+  log(`[Filter] Allowlist play.toClient: ${allowedIds.size} paket (keep_alive=${hex(keepAliveId)}, login=${hex(loginId)}, position=${hex(positionId)}, ping=${hex(pingId)})`);
+
+  return { allowedIds, idToName, keepAliveId };
 }
 
-const ALLOWED_PLAY_IDS = buildAllowedPlayIds(TARGET_VERSION);
-console.log(`[Filter] Active play.toClient allowlist: ${ALLOWED_PLAY_IDS.size} essential packets (all chunks/entities/recipes dropped pre-parse)`);
+const { allowedIds: ALLOWED_PLAY_IDS, idToName: PLAY_ID_TO_NAME, keepAliveId: KEEP_ALIVE_PLAY_ID } = buildPlayPacketMaps(TARGET_VERSION);
 
 // Baca VarInt Packet ID tanpa alokasi memori
 function readVarIntId(buf) {
-  if (!buf || buf.length === 0) return -1;
+  if (!buf || !buf.length) return -1;
   let result = 0;
   let shift = 0;
   const max = buf.length < 5 ? buf.length : 5;
@@ -134,12 +223,29 @@ function readVarIntId(buf) {
   return -1;
 }
 
+function getTopDroppedSummary(limit = 5) {
+  const entries = [];
+  for (let i = 0; i < droppedCounts.length; i++) {
+    if (droppedCounts[i] > 0) entries.push([i, droppedCounts[i]]);
+  }
+  if (entries.length === 0) return 'none';
+  entries.sort((a, b) => b[1] - a[1]);
+  return entries
+    .slice(0, limit)
+    .map(([id, count]) => {
+      const name = PLAY_ID_TO_NAME.get(id) || `0x${id.toString(16)}`;
+      return `${name}:${count}`;
+    })
+    .join(',');
+}
+
 // ============================================================
 // BOT LOGIC (Super Hemat RAM & CPU - Fabric 1.21.1 Cobblemon)
 // ============================================================
 let bot = null;
 let afkTimer = null;
 let reconnectTimer = null;
+let loggedAfkWriteErr = false;
 
 const DISABLED_PLUGINS = {
   anvil: false,
@@ -188,81 +294,126 @@ function formatReason(reason) {
   }
 }
 
-function hardenAndFilterDeserializer(client) {
+/**
+ * Filter langsung di deserializer._transform agar paket berat dibuang dengan
+ * `cb()` tanpa alokasi objek, tanpa buffer undefined, dan tanpa emit 4 event.
+ */
+function hardenAndFilterDeserializer(client, isCurrent) {
   const deserializer = client && client.deserializer;
   if (!deserializer || deserializer._slobosHardened) return;
   deserializer._slobosHardened = true;
 
-  if (typeof deserializer.parsePacketBuffer === 'function') {
-    const origParse = deserializer.parsePacketBuffer.bind(deserializer);
-    deserializer.parsePacketBuffer = function (buffer) {
-      // Pre-parse drop di fase `play`: buang chunk, entity, recipe, NBT modded dalam nanodetik
-      if (client.state === 'play' && ALLOWED_PLAY_IDS.size > 0) {
-        const packetId = readVarIntId(buffer);
-        if (packetId !== -1 && !ALLOWED_PLAY_IDS.has(packetId)) {
-          botState.droppedPackets += 1;
-          return {
-            data: SKIPPED_DATA,
-            metadata: { size: buffer ? buffer.length : 0 }
-          };
-        }
-      }
+  if (typeof deserializer._transform !== 'function') return;
+  const origTransform = deserializer._transform.bind(deserializer);
 
-      try {
-        return origParse(buffer);
-      } catch (err) {
-        if (client.state === 'play') {
-          botState.droppedPackets += 1;
-          console.log(`[Bot] Skipped malformed play packet: ${err && err.message ? err.message : err}`);
-          return {
-            data: SKIPPED_DATA,
-            metadata: { size: buffer ? buffer.length : 0 }
-          };
-        }
-        throw err;
-      }
-    };
-  }
+  deserializer._transform = function (chunk, enc, cb) {
+    let packetId = -1;
+    const inPlay = client.state === 'play';
 
-  if (typeof deserializer._transform === 'function') {
-    const origTransform = deserializer._transform.bind(deserializer);
-    deserializer._transform = function (chunk, enc, cb) {
-      const safeCb = (err, data) => {
-        if (err && client.state === 'play') {
-          botState.droppedPackets += 1;
+    if (inPlay && chunk && chunk.length > 0) {
+      if (isCurrent()) botState.lastPlayRxAt = Date.now();
+      packetId = readVarIntId(chunk);
+
+      if (packetId !== -1) {
+        if (packetId === KEEP_ALIVE_PLAY_ID && isCurrent()) {
+          botState.kaRawRx += 1;
+        }
+        if (ALLOWED_PLAY_IDS.size > 0 && !ALLOWED_PLAY_IDS.has(packetId)) {
+          if (isCurrent()) {
+            botState.droppedPackets += 1;
+            if (packetId < droppedCounts.length) droppedCounts[packetId] += 1;
+          }
           return cb();
         }
-        return cb(err, data);
-      };
-
-      try {
-        return origTransform(chunk, enc, safeCb);
-      } catch (err) {
-        if (client.state === 'play') {
-          botState.droppedPackets += 1;
-          return cb();
-        }
-        return cb(err);
       }
+    }
+
+    let done = false;
+    const onceCb = (err, data) => {
+      if (done) return;
+      done = true;
+      cb(err, data);
     };
-  }
+
+    const handlePlayError = (err) => {
+      if (done) return;
+      if (isCurrent()) {
+        botState.parseErrors += 1;
+        botState.droppedPackets += 1;
+        const n = botState.parseErrors;
+        if (packetId === KEEP_ALIVE_PLAY_ID || n <= 10 || n % 50 === 0) {
+          const pname = packetId >= 0 ? (PLAY_ID_TO_NAME.get(packetId) || `0x${packetId.toString(16)}`) : 'unknown';
+          log(`[Bot] Ignored play packet error #${n} (${pname}): ${err && err.message ? err.message : err}`);
+        }
+      }
+      onceCb();
+    };
+
+    try {
+      return origTransform(chunk, enc, (err, data) => {
+        if (err && client.state === 'play') return handlePlayError(err);
+        return onceCb(err, data);
+      });
+    } catch (err) {
+      if (client.state === 'play') return handlePlayError(err);
+      return onceCb(err);
+    }
+  };
+}
+
+function attachSocketTuning(client, isCurrent) {
+  const sock = client && client.socket;
+  if (!sock || sock._slobosTuned) return;
+  sock._slobosTuned = true;
+  try {
+    if (typeof sock.setNoDelay === 'function') sock.setNoDelay(true);
+    if (typeof sock.setKeepAlive === 'function') sock.setKeepAlive(true, 15000);
+  } catch (_) {}
+  sock.on('data', () => {
+    if (isCurrent()) botState.lastSocketRxAt = Date.now();
+  });
 }
 
 function scheduleReconnect(source) {
   if (config.utils && config.utils['auto-reconnect'] === false) {
-    console.log('[Bot] Auto-reconnect dimatikan di settings.json.');
+    log('[Bot] Auto-reconnect dimatikan di settings.json.');
     return;
   }
   if (reconnectTimer) return;
 
   botState.reconnectAttempts += 1;
   const delayMs = Math.min(5000 * Math.pow(2, Math.min(botState.reconnectAttempts - 1, 3)), 30000);
-  console.log(`[Bot] Reconnecting in ${delayMs / 1000}s (attempt #${botState.reconnectAttempts}, trigger: ${source})...`);
+  log(`[Bot] Reconnecting in ${delayMs / 1000}s (attempt #${botState.reconnectAttempts}, trigger: ${source})...`);
 
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
     createBot();
   }, delayMs);
+}
+
+function disposeOldBot() {
+  if (!bot) return;
+  const oldBot = bot;
+  const oldClient = oldBot._client;
+  bot = null;
+
+  // Akhiri koneksi SEBELUM removeAllListeners agar keepalive.js membersihkan timer-nya
+  try {
+    if (oldClient) oldClient.end('reconnecting');
+    else oldBot.quit();
+  } catch (_) {}
+
+  try {
+    oldBot.removeAllListeners();
+    oldBot.on('error', () => {});
+    if (oldClient) {
+      oldClient.removeAllListeners();
+      oldClient.on('error', () => {});
+      if (oldClient.socket && !oldClient.socket.destroyed) {
+        oldClient.socket.destroy();
+      }
+    }
+  } catch (_) {}
 }
 
 function createBot() {
@@ -271,41 +422,89 @@ function createBot() {
     reconnectTimer = null;
   }
 
-  if (bot) {
-    try {
-      bot.removeAllListeners();
-      if (bot._client) bot._client.removeAllListeners();
-      bot.quit();
-    } catch (_) {}
-    bot = null;
-  }
+  disposeOldBot();
   clearAfkTimer();
-  botState.droppedPackets = 0;
+  resetSessionStats();
+  loggedAfkWriteErr = false;
 
-  console.log(`[Bot] Connecting to ${config.server.ip}:${config.server.port} (MC ${TARGET_VERSION}, auth: ${AUTH_MODE})...`);
+  log(`[Bot] Connecting to ${config.server.ip}:${config.server.port} (MC ${TARGET_VERSION}, auth: ${AUTH_MODE}, kaTimeout: ${KEEPALIVE_TIMEOUT_MS / 1000}s)...`);
 
-  bot = mineflayer.createBot({
+  const currentBot = mineflayer.createBot({
     host: config.server.ip,
     port: config.server.port,
     username: config['bot-account'].username,
     auth: AUTH_MODE,
     version: TARGET_VERSION,
-    viewDistance: 'tiny',        // Kirim render distance minimum (2 chunks) ke server
-    physicsEnabled: false,       // Matikan physics tick 20Hz sepenuhnya -> CPU hampir 0%
-    checkTimeoutInterval: 60000,
+    keepAlive: true,
+    viewDistance: 'tiny',        // Render distance minimum (2 chunks)
+    physicsEnabled: false,       // Matikan physics tick 20Hz -> CPU hampir 0%
+    checkTimeoutInterval: KEEPALIVE_TIMEOUT_MS,
     hideErrors: true,
     plugins: DISABLED_PLUGINS
   });
 
-  if (bot._client) {
-    hardenAndFilterDeserializer(bot._client);
+  bot = currentBot;
+  const isCurrent = () => bot === currentBot;
+  const client = currentBot._client;
 
-    bot._client.on('state', () => {
-      hardenAndFilterDeserializer(bot._client);
+  if (client) {
+    hardenAndFilterDeserializer(client, isCurrent);
+    attachSocketTuning(client, isCurrent);
+
+    client.once('connect', () => {
+      attachSocketTuning(client, isCurrent);
     });
 
-    // Update koordinat hanya saat server mengirim paket position (tanpa polling interval)
-    bot._client.on('position', (packet) => {
+    // Bungkus client.write untuk:
+    // 1. Clamp chunk_batch_received ke 1 chunk/tick (cegah bug NaN/Infinity saat map_chunk dibuang)
+    // 2. Hitung balasan keep_alive
+    const origWrite = client.write.bind(client);
+    client.write = function (name, params) {
+      if (name === 'chunk_batch_received') {
+        return origWrite(name, { chunksPerTick: 1 });
+      }
+      if (name === 'keep_alive' && isCurrent()) {
+        botState.kaTx += 1;
+      }
+      return origWrite(name, params);
+    };
+
+    client.on('state', (newState, oldState) => {
+      if (!isCurrent()) return;
+      botState.state = newState;
+      hardenAndFilterDeserializer(client, isCurrent);
+      log(`[Bot] State: ${oldState} -> ${newState}`);
+    });
+
+    client.on('compress', (packet) => {
+      if (!isCurrent()) return;
+      log(`[Bot] Compression threshold: ${packet && packet.threshold}`);
+    });
+
+    client.on('keep_alive', (packet) => {
+      if (!isCurrent()) return;
+      botState.kaEventRx += 1;
+      botState.lastKeepAliveAt = Date.now();
+      if (botState.kaEventRx === 1 || botState.kaEventRx % 20 === 0) {
+        const mem = getMemoryMB();
+        log(`[Bot] KeepAlive #${botState.kaEventRx} OK (id=${packet && packet.keepAliveId}, tx=${botState.kaTx}, RAM=${mem.rss}MB RSS/${mem.heapUsed}MB heap)`);
+      }
+    });
+
+    // Fallback balas play.ping hanya jika minecraft-protocol belum memasang listener
+    client.on('ping', (packet) => {
+      if (!isCurrent()) return;
+      botState.pingRx += 1;
+      if (client.listenerCount('ping') === 1 && packet && typeof packet.id === 'number') {
+        try {
+          client.write('pong', { id: packet.id });
+        } catch (_) {}
+      }
+    });
+
+    // Update koordinat pasif saat server mengirim position (tanpa polling interval)
+    client.on('position', (packet) => {
+      if (!isCurrent()) return;
       if (packet && typeof packet.x === 'number') {
         botState.coords = {
           x: Math.round(packet.x * 100) / 100,
@@ -315,81 +514,102 @@ function createBot() {
       }
     });
 
-    bot._client.on('disconnect', (packet) => {
+    client.on('disconnect', (packet) => {
+      if (!isCurrent()) return;
       const msg = formatReason(packet && packet.reason);
       botState.lastReason = `Server disconnect: ${msg}`;
-      console.log(`[Bot] Server Disconnect Packet: ${msg}`);
+      log(`[Bot] Server Disconnect Packet: ${msg}`);
     });
 
-    bot._client.on('kick_disconnect', (packet) => {
+    client.on('kick_disconnect', (packet) => {
+      if (!isCurrent()) return;
       const msg = formatReason(packet && packet.reason);
       botState.lastReason = `Kick disconnect: ${msg}`;
-      console.log(`[Bot] Kick Disconnect Packet: ${msg}`);
+      log(`[Bot] Kick Disconnect Packet: ${msg}`);
     });
   }
 
-  bot.on('login', () => {
-    hardenAndFilterDeserializer(bot._client);
-    console.log(`[Bot] Logged in as ${bot.username} (Version: ${bot.version})`);
+  currentBot.on('login', () => {
+    if (!isCurrent()) return;
+    hardenAndFilterDeserializer(client, isCurrent);
+    log(`[Bot] Logged in as ${currentBot.username} (Version: ${currentBot.version})`);
   });
 
-  bot.on('spawn', () => {
+  currentBot.on('spawn', () => {
+    if (!isCurrent()) return;
     botState.connected = true;
+    botState.spawnedAt = Date.now();
     botState.reconnectAttempts = 0;
     botState.lastReason = 'Online';
     const mem = getMemoryMB();
-    console.log(`[Bot] Online & Spawned (RAM: ${mem.rss}MB RSS / ${mem.heapUsed}MB heap, dropped: ${botState.droppedPackets})`);
+    log(`[Bot] Online & Spawned (RAM: ${mem.rss}MB RSS / ${mem.heapUsed}MB heap, dropped: ${botState.droppedPackets})`);
 
-    // Anti-AFK super ringan: kirim 1 paket look + arm_animation tiap 20 detik
+    // Anti-AFK super ringan: putar kepala acak + ayun tangan
     const antiAfkCfg = config.utils && config.utils['anti-afk'];
     if (!antiAfkCfg || antiAfkCfg.enabled !== false) {
-      const intervalMs = (antiAfkCfg && antiAfkCfg['interval-ms']) || 20000;
+      const intervalMs = (antiAfkCfg && Number(antiAfkCfg['interval-ms'])) || 20000;
       clearAfkTimer();
       afkTimer = setInterval(() => {
-        if (!bot || !bot._client || !botState.connected) return;
+        if (!isCurrent() || !client || !botState.connected || client.state !== 'play') return;
         try {
           const yaw = (Math.random() * 360) - 180;
           const pitch = (Math.random() * 30) - 15;
-          bot._client.write('look', { yaw, pitch, onGround: true });
-          bot._client.write('arm_animation', { hand: 0 });
-        } catch (_) {}
+          client.write('look', { yaw, pitch, onGround: true });
+          client.write('arm_animation', { hand: 0 });
+        } catch (err) {
+          if (!loggedAfkWriteErr) {
+            loggedAfkWriteErr = true;
+            log(`[Bot] Anti-AFK write warning: ${err && err.message ? err.message : err}`);
+          }
+        }
       }, intervalMs);
     }
   });
 
-  bot.on('kicked', (reason, loggedIn) => {
+  currentBot.on('kicked', (reason, loggedIn) => {
+    if (!isCurrent()) return;
     const msg = formatReason(reason);
     botState.lastReason = `Kicked (loggedIn=${loggedIn}): ${msg}`;
-    console.log(`[Bot] Kicked (loggedIn=${loggedIn}): ${msg}`);
+    log(`[Bot] Kicked (loggedIn=${loggedIn}): ${msg}`);
   });
 
-  bot.on('end', (reason) => {
+  currentBot.on('end', (reason) => {
+    if (!isCurrent()) return;
     const msg = formatReason(reason);
+    const now = Date.now();
+    const aliveSec = botState.spawnedAt ? Math.floor((now - botState.spawnedAt) / 1000) : 0;
+    const sockAge = botState.lastSocketRxAt ? `${Math.floor((now - botState.lastSocketRxAt) / 1000)}s` : 'never';
+    const playAge = botState.lastPlayRxAt ? `${Math.floor((now - botState.lastPlayRxAt) / 1000)}s` : 'never';
+
     if (!botState.lastReason || botState.lastReason === 'Online' || botState.lastReason === 'Starting...') {
       botState.lastReason = `Disconnected: ${msg}`;
     }
-    console.log(`[Bot] Disconnected: ${msg}`);
+
+    log(
+      `[Bot] Disconnected: ${msg} (alive=${aliveSec}s, state=${botState.state}, kaRaw=${botState.kaRawRx}, kaEvt=${botState.kaEventRx}, kaTx=${botState.kaTx}, pingRx=${botState.pingRx}, errs=${botState.parseErrors}, sockAge=${sockAge}, playAge=${playAge}, dropped=${botState.droppedPackets}, topDrop=${getTopDroppedSummary()})`
+    );
     botState.connected = false;
     clearAfkTimer();
     scheduleReconnect('end');
   });
 
-  bot.on('error', (err) => {
+  currentBot.on('error', (err) => {
+    if (!isCurrent()) return;
     const msg = err && err.message ? err.message : String(err);
     botState.lastReason = `Error: ${msg}`;
-    console.log(`[Bot Error] ${msg}`);
+    log(`[Bot Error] ${msg}`);
   });
 }
 
 process.on('uncaughtException', (e) => {
-  console.error('[System] Exception:', e && e.message ? e.message : e);
+  logErr(`[System] Exception: ${e && e.message ? e.message : e}`);
   botState.connected = false;
   clearAfkTimer();
   scheduleReconnect('uncaughtException');
 });
 
 process.on('unhandledRejection', (reason) => {
-  console.error('[System] UnhandledRejection:', reason && reason.message ? reason.message : reason);
+  logErr(`[System] UnhandledRejection: ${reason && reason.message ? reason.message : reason}`);
 });
 
 createBot();
